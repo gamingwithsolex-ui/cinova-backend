@@ -2,7 +2,8 @@ name: Keep Render Backend Awake
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    # Off-peak 5-minute ticks avoid GitHub's :00/:10 queue congestion
+    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
   workflow_dispatch:
 
 jobs:

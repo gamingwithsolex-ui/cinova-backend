@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -31,7 +32,35 @@ from moviebox_api import (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("cinova.backend")
 
-app = FastAPI(title="CINOVA MovieBox Backend Service", version="1.0.0")
+
+async def _keep_alive_loop(target_url: str, interval_seconds: int = 480) -> None:
+    health_url = f"{target_url.rstrip('/')}/health"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                resp = await client.get(health_url, headers={"User-Agent": "CINOVA-KeepAlive/1.0"})
+                logger.info("Keep-alive ping %s -> %s", health_url, resp.status_code)
+            except Exception as e:
+                logger.warning("Keep-alive ping failed: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task: Optional[asyncio.Task] = None
+    external_url = os.getenv("KEEP_ALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
+    if external_url.startswith("http"):
+        interval = max(120, int(os.getenv("KEEP_ALIVE_INTERVAL_SECONDS", "480")))
+        task = asyncio.create_task(_keep_alive_loop(external_url, interval))
+        logger.info("Started keep-alive task -> %s every %ds", external_url, interval)
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+
+
+app = FastAPI(title="CINOVA MovieBox Backend Service", version="1.0.0", lifespan=lifespan)
 
 # Configurable CORS (no hardcoded wildcard secrets)
 _allowed_origins = [
