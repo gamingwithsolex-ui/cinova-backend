@@ -13,3 +13,5 @@ services:
         value: 3.11.11
       - key: COOKIE_SECURE
         value: "true"
+      - key: KEEP_ALIVE_INTERVAL_SECONDS
+        value: "300"

@@ -33,24 +33,55 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("cinova.backend")
 
 
-async def _keep_alive_loop(target_url: str, interval_seconds: int = 480) -> None:
+_keep_alive_state: Dict[str, Any] = {
+    "enabled": False,
+    "target_url": None,
+    "interval_seconds": 300,
+    "ping_count": 0,
+    "last_ping_at": None,
+    "last_status": None,
+    "last_error": None,
+}
+
+
+def _resolve_keep_alive_url() -> str:
+    explicit = (os.getenv("KEEP_ALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip()
+    if explicit.startswith("http"):
+        return explicit
+    hostname = (os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip()
+    if hostname:
+        return f"https://{hostname}"
+    return ""
+
+
+async def _keep_alive_loop(target_url: str, interval_seconds: int = 300) -> None:
     health_url = f"{target_url.rstrip('/')}/health"
+    await asyncio.sleep(15)
     async with httpx.AsyncClient(timeout=20.0) as client:
         while True:
-            await asyncio.sleep(interval_seconds)
             try:
                 resp = await client.get(health_url, headers={"User-Agent": "CINOVA-KeepAlive/1.0"})
+                _keep_alive_state["ping_count"] += 1
+                _keep_alive_state["last_ping_at"] = int(time.time())
+                _keep_alive_state["last_status"] = resp.status_code
+                _keep_alive_state["last_error"] = None
                 logger.info("Keep-alive ping %s -> %s", health_url, resp.status_code)
             except Exception as e:
+                _keep_alive_state["last_ping_at"] = int(time.time())
+                _keep_alive_state["last_error"] = str(e)
                 logger.warning("Keep-alive ping failed: %s", e)
+            await asyncio.sleep(interval_seconds)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     task: Optional[asyncio.Task] = None
-    external_url = os.getenv("KEEP_ALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
+    external_url = _resolve_keep_alive_url()
     if external_url.startswith("http"):
-        interval = max(120, int(os.getenv("KEEP_ALIVE_INTERVAL_SECONDS", "480")))
+        interval = max(60, int(os.getenv("KEEP_ALIVE_INTERVAL_SECONDS", "300")))
+        _keep_alive_state["enabled"] = True
+        _keep_alive_state["target_url"] = external_url
+        _keep_alive_state["interval_seconds"] = interval
         task = asyncio.create_task(_keep_alive_loop(external_url, interval))
         logger.info("Started keep-alive task -> %s every %ds", external_url, interval)
     try:
@@ -230,7 +261,11 @@ def root_health():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "service": "cinova-moviebox-backend"}
+    return {
+        "status": "ok",
+        "service": "cinova-moviebox-backend",
+        "keep_alive": _keep_alive_state,
+    }
 
 
 @app.get("/debug/upstream")
