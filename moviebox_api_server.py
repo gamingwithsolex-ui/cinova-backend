@@ -105,10 +105,13 @@ def _resolve_sid(session_id: Optional[str], x_session_id: Optional[str]) -> Opti
     return x_session_id or session_id
 
 
+_preferred_upstream: Optional[tuple] = None
+_preferred_lock = threading.Lock()
+
+
 def get_session(session_id: Optional[str] = None) -> Dict[str, Any]:
     now = time.time()
     with _sessions_lock:
-        # Prune expired sessions periodically
         expired = [k for k, v in sessions.items() if now - v.get("last_used", 0) > SESSION_TTL_SECONDS]
         for k in expired:
             sessions.pop(k, None)
@@ -131,15 +134,50 @@ def get_session(session_id: Optional[str] = None) -> Dict[str, Any]:
         }
         sessions[sid] = session_obj
 
-    # Bootstrap fresh guest credentials outside lock
-    for attempt in range(2):
+    env_host = os.getenv("MOVIEBOX_BASE_URL", "").strip()
+    candidate_hosts = ([env_host] if env_host else []) + [
+        h for h in MovieBoxClient.FALLBACK_HOSTS if h != env_host
+    ]
+    region_profiles = [
+        ("SG", "Asia/Singapore", "90101"),
+        ("US", "America/New_York", "90101"),
+        ("IN", "Asia/Kolkata", "404"),
+    ]
+    combos = [(h, reg, tz, sp) for reg, tz, sp in region_profiles for h in candidate_hosts]
+    with _preferred_lock:
+        if _preferred_upstream and _preferred_upstream in combos:
+            combos.remove(_preferred_upstream)
+            combos.insert(0, _preferred_upstream)
+
+    selected = False
+    for host, reg, tz, sp in combos[:6]:
+        session_obj["auth"].client_info["region"] = reg
+        session_obj["auth"].client_info["timezone"] = tz
+        session_obj["auth"].client_info["sp_code"] = sp
         try:
+            session_obj["client"].BASE_URL = host
             login_res = session_obj["client"].visitor_login()
             if login_res.get("status") == "success":
-                break
+                probe = session_obj["client"].request(
+                    "GET", "/wefeed-mobile-bff/tab-operating", params={"tabId": 1, "page": 1, "pageSize": 5}, timeout=6
+                )
+                pdata = probe.get("data") or {}
+                pitems = pdata.get("list") or pdata.get("items") or pdata.get("subjects") or []
+                if pitems:
+                    with _preferred_lock:
+                        globals()["_preferred_upstream"] = (host, reg, tz, sp)
+                    logger.info("Selected upstream host=%s region=%s sp_code=%s (%d items)", host, reg, sp, len(pitems))
+                    selected = True
+                    break
         except Exception as e:
-            logger.warning("visitor-login attempt %d failed: %s", attempt + 1, e)
-            time.sleep(0.3)
+            logger.warning("Upstream probe failed host=%s region=%s: %s", host, reg, e)
+
+    if not selected:
+        session_obj["client"].BASE_URL = candidate_hosts[0]
+        try:
+            session_obj["client"].visitor_login()
+        except Exception as e:
+            logger.warning("Fallback visitor-login failed: %s", e)
 
     return session_obj
 
@@ -164,6 +202,44 @@ def root_health():
 @app.get("/health")
 def health_check():
     return {"status": "ok", "service": "cinova-moviebox-backend"}
+
+
+@app.get("/debug/upstream")
+def debug_upstream():
+    egress = {}
+    try:
+        egress = requests.get("https://ipinfo.io/json", timeout=5).json()
+    except Exception as e:
+        egress = {"error": str(e)}
+
+    results = []
+    for host in MovieBoxClient.FALLBACK_HOSTS:
+        for reg, tz, sp in (("SG", "Asia/Singapore", "90101"), ("US", "America/New_York", "90101"), ("IN", "Asia/Kolkata", "404")):
+            try:
+                c = MovieBoxClient()
+                c.BASE_URL = host
+                c.auth.client_info["region"] = reg
+                c.auth.client_info["timezone"] = tz
+                c.auth.client_info["sp_code"] = sp
+                v = c.visitor_login()
+                r = c.request("GET", "/wefeed-mobile-bff/tab-operating", params={"tabId": 1, "page": 1, "pageSize": 5})
+                d = r.get("data") or {}
+                items = d.get("list") or d.get("items") or d.get("subjects") or []
+                results.append({
+                    "host": host,
+                    "region": reg,
+                    "sp_code": sp,
+                    "visitor": v.get("status"),
+                    "visitor_msg": v.get("message"),
+                    "code": r.get("code"),
+                    "msg": r.get("msg") or r.get("message"),
+                    "items_count": len(items),
+                })
+                if items:
+                    break
+            except Exception as e:
+                results.append({"host": host, "region": reg, "error": str(e)})
+    return {"egress": {"ip": egress.get("ip"), "country": egress.get("country"), "region": egress.get("region"), "org": egress.get("org")}, "probes": results}
 
 
 class LoginRequest(BaseModel):

@@ -2,6 +2,7 @@ services:
   - type: web
     name: cinova-backend
     runtime: python
+    region: singapore
     plan: free
     branch: main
     buildCommand: pip install -r requirements.txt

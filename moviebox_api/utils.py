@@ -91,11 +91,11 @@ def generate_tr_signature(method: str, url: str, body_data: str = "", timestamp:
 
 def get_default_client_info() -> dict:
     """Returns randomized device metadata matching the official app's JSON structure."""
+    import os
     import random
-    
-    # Realistic device id logic from app patterns
+
     device_id = "86820305" + "".join(random.choices("0123456789", k=7))
-    
+
     return {
         "package_name": "com.community.oneroom",
         "version_name": "4.0.02",
@@ -110,9 +110,9 @@ def get_default_client_info() -> dict:
         "model": "Pixel 6",
         "system_language": "en",
         "net": "wifi",
-        "region": "IN",
-        "timezone": "Asia/Kolkata",
-        "sp_code": "404"
+        "region": os.getenv("MOVIEBOX_REGION", "SG"),
+        "timezone": os.getenv("MOVIEBOX_TIMEZONE", "Asia/Singapore"),
+        "sp_code": os.getenv("MOVIEBOX_SP_CODE", "90101"),
     }
 
 def generate_gslb_sign(package_name: str, device_id: str) -> str:

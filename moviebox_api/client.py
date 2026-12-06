@@ -12,7 +12,14 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class MovieBoxClient:
-    BASE_URL = "https://apig.inmoviebox.com"
+    BASE_URL = "https://api6.aoneroom.com"
+    FALLBACK_HOSTS = [
+        "https://api6.aoneroom.com",
+        "https://api.aoneroom.com",
+        "https://api5.aoneroom.com",
+        "https://apig.inmoviebox.com",
+        "https://api.inmoviebox.com",
+    ]
 
     def __init__(self, auth: Optional[MovieBoxAuth] = None):
         if auth is None:
@@ -29,6 +36,7 @@ class MovieBoxClient:
 
     def get_auth_headers(self, timestamp: str) -> Dict[str, str]:
         """Provides consistent headers matching the MovieBox app's security model."""
+        region = self.auth.client_info.get("region", "US")
         headers = {
             "User-Agent": "MovieBox/4.0.02 (Android 14; Pixel 6)",
             "Accept": "application/json",
@@ -36,13 +44,13 @@ class MovieBoxClient:
             "Referer": f"{self.BASE_URL}/",
             "X-Sign-Version": "2.0",
             "X-Client-Token": generate_client_token(),
-            "X-Client-Info": json.dumps(get_default_client_info(), separators=(",", ":")),
+            "X-Client-Info": json.dumps(self.auth.client_info, separators=(",", ":")),
             "X-Client-Status": "0",
             "X-Play-Mode": "2"
         }
         # Fixed appid to match gateway_sdk initialization parameter and removed appkey (which causes 440)
         headers["appid"] = "4U01pxRu278GqCZKY9"
-        headers["region"] = "IN"
+        headers["region"] = region
         headers["lang"] = "en"
         headers["os"] = "android"
         headers["X-Timestamp"] = timestamp
